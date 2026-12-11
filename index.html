@@ -570,6 +570,21 @@ function rebuild(){
   S.trades = tr; S.setups = se.sort((a,b) => (a.name||"").localeCompare(b.name||"")); S.days = days;
   S.settings = st ? { ...clone(DEFAULT_SETTINGS), ...st } : clone(DEFAULT_SETTINGS);
   S.settingsVer++;
+  const pv = S.setups.find(x => x.id === "sys-v2");
+  if (pv && pv.rev !== 3 && !S._planMig) { S._planMig = true; setTimeout(() => saveSetup({ ...pv, rev: 3,
+    description: "Bâti sur ton carnet : en Challenge/Express, tes 21 trades conformes = +8 430 $ (16 gagnants, pire recul −479 $) ; tes 19 trades hors plan = −5 858 $. 2 setups, 1 trade par jour, 2R minimum, risque par paliers. À valider sur 20 trades réels, checklist remplie AVANT chaque trade.",
+    rules: [
+      "Setup A — News : je n'entre qu'APRÈS le résultat, et seulement s'il est clair dans un sens (Bad/Bad ou Good/Good). Résultat mitigé ou = prévision → pas de trade.",
+      "Setup B — Zone : prix sur une zone clé (haut/bas de range, plus haut/bas hebdo, mid-range) qui se fait respecter + déclencheur (BOS 5–15 min, bougie de rejet, ouverture du lundi/Asie/NY). Pas de zone = pas de trade.",
+      "Instruments : MES, MGC, et 6A sur ses news. Jamais de contrat standard (ES, GC, NQ), pas de pétrole.",
+      "1 trade par jour maximum. Gagné, perdu ou BE : je ferme les charts.",
+      "Risque par paliers (solde de clôture) : 250 $ avant +1 000 $, 350 $ avant +2 000 $, 400 $ ensuite. 400 $ est le maximum absolu. 5 micros max, stop posé à l'entrée, aucun renfort.",
+      "TP sur une zone du graphique, au moins 2R : si la zone donne moins de 2R, pas de trade.",
+      "Après l'entrée : off-screen. SL au BE seulement après +1R.",
+      "Pas de trade le vendredi (sauf NFP en setup A).",
+      "Après une perte : écrire la page du carnet. Pas d'insulte : quelle règle, à quel moment, qu'est-ce qui m'aurait arrêté.",
+      "Mode protection : dès la moitié de l'objectif, risque 100 $. Pause 2 jours si je rends la moitié de mon plus haut gain."
+    ] }), 0); }
 }
 function persist(){ LS.set("tj-cache-"+S.uid, S.rec); LS.set("tj-outbox-"+S.uid, S.outbox); }
 function put(kind, id, data){
@@ -815,19 +830,20 @@ function typeCompare(){
 /* ============ Plan v2 — News + Zone ============ */
 const SYS = {
   id: "sys-v2", name: "Plan v2 — News + Zone",
+  tiers: [[1000,250],[2000,350],[Infinity,400]],
   types: ["Challenge","Express","Funded"], allowed: ["MES","MGC","6A","M6A"],
-  risk: 250, maxQty: 5, minRR: 2, maxTrades: 2, dayStop: -400, goal: 20,
+  risk: 250, maxQty: 5, minRR: 2, maxTrades: 1, dayStop: -400, goal: 20,
   okNews: [], badNews: [],
   checklist: [
     "Setup A (News) : résultat publié ET clair dans un sens, entrée après la bougie de news — OU Setup B (Zone) : prix sur une zone clé (haut/bas de range, plus haut/bas hebdo) qui se fait respecter + déclencheur (BOS, rejet, ouverture)",
-    "Stop posé à l'entrée, risque ≤ 250 $, 5 micros max",
+    "Stop posé à l'entrée, risque ≤ palier du compte (250 $ avant +1 000 $, 350 $ avant +2 000 $, 400 $ max), 5 micros max",
     "TP sur une zone du graphique (mid-range, liquidité), pas sur un montant — au moins 2R",
     "Après l'entrée : je quitte l'écran, SL au BE seulement après +1R",
-    "Si j'ai déjà perdu aujourd'hui : la page du carnet est écrite avant ce trade"
+    "C'est mon seul trade du jour : après, je ferme les charts (et j'écris la page du carnet)"
   ],
   rules: [
     ["std","Contrat standard"],["ins","Instrument hors plan"],["qty","Plus de 5 contrats"],["fri","Vendredi"],
-    ["ren","Renfort contre moi"],["max","Plus de 2 trades / jour"],["stop","Après le stop journalier −400 $"],["risk","Risque > 250 $"],["rr","TP prévu < 2R"],["pause","Trade pendant la pause 2 jours"],["protRisk","Mode protection : risque > 100 $"],["protMax","Mode protection : plus de 2 trades / jour"]
+    ["ren","Renfort contre moi"],["max","Plus d'1 trade / jour"],["stop","Après le stop journalier −400 $"],["risk","Risque > palier du compte"],["rr","TP prévu < 2R"],["pause","Trade pendant la pause 2 jours"],["protRisk","Mode protection : risque > 100 $"],["protMax","Mode protection : plus de 2 trades / jour"]
   ]
 };
 const REN = "Renfort contre moi";
@@ -847,9 +863,11 @@ function sysCheck(t, list){
   if (before.length >= SYS.maxTrades) v.push("max");
   const cumBefore = before.filter(x => (x.exitTime||x.entryTime||"") <= (t.entryTime||"")).reduce((a,x)=>a+C(x).net,0);
   if (cumBefore <= SYS.dayStop) v.push("stop");
-  const c = calc(t); if (c.risk > SYS.risk * 1.1) v.push("risk");
+  const c = calc(t);
+  const ps0 = t.account ? acctState(t.account, tKey(t), t.date, list) : null;
+  if (c.risk > (ps0 && ps0.status === "prot" ? riskFor({cum:ps0.cum}) : riskFor(ps0)) * 1.1) v.push("risk");
   { const e = num(t.entry), st = num(t.stop), tg = num(t.target); if ([e,st,tg].every(isFinite) && e !== st && Math.abs(tg - e) / Math.abs(e - st) < SYS.minRR - 0.05) v.push("rr"); }
-  if (t.account) { const ps = acctState(t.account, tKey(t), t.date, list);
+  if (t.account) { const ps = ps0;
     if (ps.status === "pause") v.push("pause");
     if (ps.status === "prot") { if (c.risk > PROT.risk * 1.1) v.push("protRisk"); if (before.length >= PROT.maxTrades) v.push("protMax"); } }
   return v;
@@ -894,7 +912,7 @@ function sysFormBox(){
   const t = { ...F, id: F.id };
   const v = sysCheck(t, list.filter(x => x.id !== F.id).concat([t]));
   const ps = F.account && sysApplies(t) ? acctState(F.account, F.id ? tKey(F) : null, F.date, list.filter(x => x.id !== F.id)) : null;
-  const riskCap = ps && ps.status === "prot" ? PROT.risk : SYS.risk;
+  const riskCap = riskFor(ps);
   const sz = sysSize(F.instrument, F.entry, F.stop, riskCap);
   const cl = F.checklist || [];
   const applies = sysApplies(t);
@@ -929,9 +947,10 @@ function acctState(name, beforeKey, onDate, list){
   if (!blown && cum >= r.target) status = "objectif";
   return { name, ...r, cum, peak, peakDate, dropDate, pauseUntil, status, last, n: L.length };
 }
+function riskFor(ps){ if (ps && ps.status === "prot") return PROT.risk; const cum = ps ? ps.cum : 0; return SYS.tiers.find(([lim]) => cum < lim)[1]; }
 const PROT_TXT = {
-  normal: ["Normal", "", "Risque 250 $ · 5 micros · 2 trades max par jour"],
-  prot: ["Mode protection", "warn", "Tu as dépassé la moitié de l'objectif : risque 100 $ par trade, 2 trades max par jour. Ne cours pas après l'objectif."],
+  normal: ["Normal", "", "1 trade par jour · risque 250 $ avant +1 000 $, 350 $ avant +2 000 $, 400 $ max · 5 micros · 2R min"],
+  prot: ["Mode protection", "warn", "Tu as dépassé la moitié de l'objectif : risque 100 $ par trade, 1 trade par jour. Ne cours pas après l'objectif."],
   pause: ["Pause 2 jours", "bad", "Tu as rendu la moitié de ton plus haut gain : pas de trade avant le"],
   grille: ["Limite atteinte", "bad", "Compte perdu : la perte max depuis le plus haut a été atteinte."],
   objectif: ["Objectif atteint", "good", "Objectif atteint : arrête de trader ce compte et demande la validation."]
